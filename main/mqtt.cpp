@@ -8,6 +8,7 @@
 #include "MqttUrl.h"
 #include "Network.h"
 #include "defaults.h"
+#include "Diag.h"
 #include "esp_chip_info.h"
 #include "esp_crt_bundle.h"
 #include "mbedtls/x509.h"
@@ -68,8 +69,12 @@ void onEvent(void*, esp_event_base_t, int32_t id, void* data) {
     if (!mqttTask) mqttTask = xTaskGetCurrentTaskHandle();
     auto* ev = (esp_mqtt_event_handle_t)data;
     switch ((esp_mqtt_event_id_t)id) {
+        case MQTT_EVENT_BEFORE_CONNECT:
+            Diag::onMqttBeforeConnect();
+            break;
         case MQTT_EVENT_CONNECTED:
             isConnected = true;
+            Diag::onMqttConnected();
             esp_mqtt_client_subscribe(client, "espresense/rooms/*/+/set", 1);
             esp_mqtt_client_subscribe(client, setTopic.c_str(), 1);
             esp_mqtt_client_subscribe(client, configTopic.c_str(), 1);
@@ -83,6 +88,7 @@ void onEvent(void*, esp_event_base_t, int32_t id, void* data) {
             sentDiscovery = false;
             GUI::Connected(true, false);
             Log.println("Disconnected from MQTT");
+            Diag::onMqttDisconnected();
             break;
         case MQTT_EVENT_SUBSCRIBED:
             // Retained messages follow the SUBACK, so the window starts here, not at the subscribe
@@ -118,6 +124,10 @@ void onEvent(void*, esp_event_base_t, int32_t id, void* data) {
             }
             break;
         case MQTT_EVENT_ERROR:
+            if (ev->error_handle)
+                Diag::onMqttError(ev->error_handle->error_type, ev->error_handle->esp_tls_last_esp_err,
+                                  ev->error_handle->esp_tls_stack_err, ev->error_handle->esp_transport_sock_errno,
+                                  ev->error_handle->connect_return_code);
             // esp-tls only logs the mbedTLS code (stored negated); say what the usual cause is.
             if (ev->error_handle->error_type == MQTT_ERROR_TYPE_TCP_TRANSPORT && ev->error_handle->esp_tls_stack_err == -MBEDTLS_ERR_X509_CERT_VERIFY_FAILED)
                 Log.println("MQTT TLS: broker certificate not trusted (wrong CA, or it doesn't name the server as configured)");
@@ -160,7 +170,7 @@ void Setup(const std::string& uri, const std::string& user, const std::string& p
     cfg.session.last_will.retain = true;
     cfg.session.keepalive = 60;
     cfg.network.reconnect_timeout_ms = 3000;
-    cfg.network.timeout_ms = 10000;
+    cfg.network.timeout_ms = Diag::mqttTimeoutMs();
     cfg.buffer.size = 1024;
     // The TLS handshake runs on this task. Measured (#2595, ESP32): ~1,124 bytes used plain,
     // ~3,080 with TLS (P-256). Telemetry reports what's left as mqttStack.
@@ -178,7 +188,10 @@ bool connected() { return isConnected; }
 bool configured() { return client != nullptr; }
 
 void reconnect() {
-    if (client && !isConnected) esp_mqtt_client_reconnect(client);
+    if (client && !isConnected) {
+        Diag::onAppReconnect("reconnect timer -> esp_mqtt_client_reconnect");
+        esp_mqtt_client_reconnect(client);
+    }
 }
 
 UBaseType_t stackLeft() { return mqttTask ? uxTaskGetStackHighWaterMark(mqttTask) : 0; }
@@ -189,7 +202,10 @@ bool pub(const char* topic, uint8_t qos, bool retain, const char* payload, size_
     if (freeHeap() < MQTT_MIN_FREE_MEMORY) return false;
     for (int i = 0; i < 10; i++) {
         if (!Mqtt::isConnected) return false;
-        if (esp_mqtt_client_publish(Mqtt::client, topic, payload, length, qos, retain) >= 0) return true;
+        int64_t t0 = esp_timer_get_time();
+        int rc = esp_mqtt_client_publish(Mqtt::client, topic, payload, length, qos, retain);
+        Diag::onPublish(topic, length, esp_timer_get_time() - t0, rc);
+        if (rc >= 0) return true;
         delay(25);
     }
     return false;

@@ -5,6 +5,7 @@
 #include "esp_partition.h"
 
 #include "SettingsMigration.h"
+#include "Diag.h"
 
 // app0 size tells a Tasmota v11 layout (0x1D0000, left by SwitchbOTA) apart from ESPresense's own (0x1E0000)
 static const esp_partition_t *app0Partition() {
@@ -403,6 +404,8 @@ void onMqttMessage(const char *topic, const char *payload) {
             setMqttUrl(pay);
         else if (command == "name")
             spurt("/room", pay.empty() ? ESPMAC : pay);
+        else if (Diag::Command(command, pay))
+            ;
         else if (GUI::Command(command, pay))
             ;
         else if (BleFingerprintCollection::Command(command, pay))
@@ -606,6 +609,7 @@ void setup() {
     BleFingerprintCollection::Setup();
     setupNetwork();
     Log.enableTcp(6053);
+    Diag::Setup();
     Updater::Setup();
     GUI::Setup(false);
     Inputs::Setup();
@@ -648,6 +652,7 @@ void setup() {
  */
 void loop() {
     reportLoop();
+    Diag::Loop();
     static unsigned long lastSlowLoop = 0;
     if (millis() - lastSlowLoop > 5000) {
         lastSlowLoop = millis();

@@ -1,4 +1,5 @@
 #include "Ble.h"
+#include "Diag.h"
 #include "IBeacon.h"
 #include "esp_crc.h"
 
@@ -430,8 +431,8 @@ bool StartScan() {
     struct ble_gap_disc_params p = {};
     p.passive = 1;
     p.filter_duplicates = 0;
-    p.itvl = BLE_SCAN_INTERVAL;
-    p.window = BLE_SCAN_WINDOW;
+    p.itvl = Diag::scanInterval();
+    p.window = Diag::scanWindow();
     p.filter_policy = BLE_HCI_SCAN_FILT_NO_WL;
     int rc = ble_gap_disc(ownAddrType, BLE_HS_FOREVER, &p, gapEvent, nullptr);
     scanning = rc == 0 || rc == BLE_HS_EALREADY;
