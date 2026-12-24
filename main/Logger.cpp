@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "esp_log.h"
+#include "Diag.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
@@ -30,6 +31,7 @@ void tcpWrite(const uint8_t* data, size_t len) {
 
 // esp_log hook: mirror ESP_LOGx output to the TCP client, then print as usual.
 int loggerVprintf(const char* fmt, va_list args) {
+    Diag::noteLogFmt(fmt);  // no formatting here: this runs on small-stack system tasks
     if (tcpClient >= 0) {
         va_list copy;
         va_copy(copy, args);
