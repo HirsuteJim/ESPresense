@@ -6,6 +6,7 @@
 
 #include "SettingsMigration.h"
 #include "Diag.h"
+#include "CrashCapture.h"
 
 // app0 size tells a Tasmota v11 layout (0x1D0000, left by SwitchbOTA) apart from ESPresense's own (0x1E0000)
 static const esp_partition_t *app0Partition() {
@@ -554,6 +555,7 @@ void scanTask(void *parameter) {
  * starts the BLE scan task, and performs MQTT/reporting setup.
  */
 void setup() {
+    CrashCapture::Boot();
 #ifdef LOG_LEVEL_DEBUG
     esp_log_level_set("*", ESP_LOG_DEBUG);
 #else
@@ -629,6 +631,7 @@ void setup() {
 void loop() {
     reportLoop();
     Diag::Loop();
+    CrashCapture::Loop();
     static unsigned long lastSlowLoop = 0;
     if (millis() - lastSlowLoop > 5000) {
         lastSlowLoop = millis();

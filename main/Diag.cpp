@@ -170,13 +170,13 @@ void Setup() {
     knobTimeout = readKnob("diag_mqtt_timeout", 10000);
     knobVerbose = readKnob("diag_verbose", 0) != 0;
     if (knobVerbose) {
-        esp_log_level_set("mqtt_client", ESP_LOG_DEBUG);
-        esp_log_level_set("transport_base", ESP_LOG_DEBUG);
-        esp_log_level_set("transport", ESP_LOG_DEBUG);
+        esp_log_level_set("mqtt_client", ESP_LOG_ERROR);
+        esp_log_level_set("transport_base", ESP_LOG_ERROR);
+        esp_log_level_set("transport", ESP_LOG_ERROR);
     } else {
-        esp_log_level_set("mqtt_client", ESP_LOG_INFO);
+        esp_log_level_set("mqtt_client", ESP_LOG_ERROR);
     }
-    esp_log_level_set("wifi", ESP_LOG_INFO);
+    // wifi stays at the global ERROR level: INFO lines are formatted on the small-stack wifi task (D3 panics)
     esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, onWifiEvent, nullptr);
     esp_event_handler_register(IP_EVENT, IP_EVENT_STA_LOST_IP, onWifiEvent, nullptr);
     applyCoex();
@@ -232,7 +232,7 @@ bool Command(const std::string& command, const std::string& pay) {
     } else if (command == "diag_verbose") {
         knobVerbose = v != 0;
         persist("diag_verbose", v);
-        esp_log_level_set("mqtt_client", knobVerbose ? ESP_LOG_DEBUG : ESP_LOG_INFO);
+        esp_log_level_set("mqtt_client", ESP_LOG_ERROR);
         return true;
     } else {
         return false;
@@ -301,8 +301,8 @@ void printMqttEvents() {
             case 3: {
                 std::string err(ev.s ? ev.s : "");
                 while (!err.empty() && (err.back() == '\n' || err.back() == '\r')) err.pop_back();
-                Log.printf("DIAG mqtt DISCONNECTED up=%u connectedMs=%u sinceLastPubOkMs=%u drops=%u lastErr(%lldms ago)=%s\n",
-                           ev.up, ev.a, ev.b, ev.c, ev.g, err.c_str());
+                Log.printf("DIAG mqtt DISCONNECTED up=%u connectedMs=%u sinceLastPubOkMs=%u drops=%u lastErr(%ldms ago)=%s\n",
+                           ev.up, ev.a, ev.b, ev.c, (long)ev.g, err.c_str());
                 DynamicJsonDocument d(512);
                 d["up"] = ev.up;
                 d["connectedMs"] = ev.a;

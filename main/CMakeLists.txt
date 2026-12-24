@@ -10,3 +10,4 @@ target_compile_options(${COMPONENT_LIB} PRIVATE -Wno-missing-field-initializers 
 string(TIMESTAMP BUILD_TS "%Y-%m-%dT%H:%M:%S")
 file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/build_timestamp_value.h "#define BUILD_TIMESTAMP \"${BUILD_TS}\"\n")
 target_include_directories(${COMPONENT_LIB} PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
+target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=esp_panic_handler")
