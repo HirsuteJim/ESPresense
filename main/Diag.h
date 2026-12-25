@@ -10,6 +10,8 @@
 //   diag_wifi_ps        -1 leave default, 0 none, 1 min modem, 2 max modem
 //   diag_mqtt_timeout   esp-mqtt network.timeout_ms (needs restart; default 10000 like v5.0.1)
 //   diag_verbose        1 = per-publish timing lines and esp-mqtt debug logging
+//   diag_enqueue        1 = QoS0 non-retained publishes via the esp-mqtt outbox (non-blocking); 0 = blocking publish (default 1)
+//   diag_rediscover     seconds: re-send discovery after a reconnect only if the outage was longer (0 = always, like v5.0.1; default 120)
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -22,6 +24,10 @@ bool Command(const std::string& command, const std::string& pay);
 int scanWindow();
 int scanInterval();
 int mqttTimeoutMs();
+bool enqueueReports();
+int rediscoverSec();
+void onEnqueueFull();
+void onRediscover(bool skipped);
 bool verbose();
 
 // Hooks from mqtt.cpp

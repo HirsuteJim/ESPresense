@@ -65,6 +65,9 @@ void stopPruning(void*) {
 // handle stays valid once the first event has run on it.
 TaskHandle_t mqttTask = nullptr;
 
+// DIAG v501h: when the last MQTT disconnect happened (0 = never).
+int64_t disconnectedAtUs = 0;
+
 void onEvent(void*, esp_event_base_t, int32_t id, void* data) {
     if (!mqttTask) mqttTask = xTaskGetCurrentTaskHandle();
     auto* ev = (esp_mqtt_event_handle_t)data;
@@ -74,6 +77,15 @@ void onEvent(void*, esp_event_base_t, int32_t id, void* data) {
             break;
         case MQTT_EVENT_CONNECTED:
             isConnected = true;
+            {
+                // DIAG v501h: a short outage keeps the broker's retained discovery configs, so
+                // re-sending ~all of them (the reconnect storm) only adds load to a struggling link.
+                int rs = Diag::rediscoverSec();
+                int64_t outage = disconnectedAtUs ? esp_timer_get_time() - disconnectedAtUs : INT64_MAX;
+                bool skip = rs > 0 && sentDiscovery && outage < (int64_t)rs * 1000000;
+                if (!skip) sentDiscovery = false;
+                if (disconnectedAtUs) Diag::onRediscover(skip);
+            }
             Diag::onMqttConnected();
             esp_mqtt_client_subscribe(client, "espresense/rooms/*/+/set", 1);
             esp_mqtt_client_subscribe(client, setTopic.c_str(), 1);
@@ -85,7 +97,8 @@ void onEvent(void*, esp_event_base_t, int32_t id, void* data) {
             online = false;
             // The broker may have come back without its retained messages (no persistence), and
             // Home Assistant then has no configs left to rediscover this node from.
-            sentDiscovery = false;
+            // DIAG v501h: decided on CONNECTED from the outage length (was: always re-send).
+            disconnectedAtUs = esp_timer_get_time();
             GUI::Connected(true, false);
             Log.println("Disconnected from MQTT");
             Diag::onMqttDisconnected();
@@ -172,6 +185,9 @@ void Setup(const std::string& uri, const std::string& user, const std::string& p
     cfg.network.reconnect_timeout_ms = 3000;
     cfg.network.timeout_ms = Diag::mqttTimeoutMs();
     cfg.buffer.size = 1024;
+    // DIAG v501h: QoS0 reports are enqueued (see pub); cap the outbox so a stalled socket
+    // drops reports instead of growing the heap.
+    cfg.outbox.limit = 12288;
     // The TLS handshake runs on this task. Measured (#2595, ESP32): ~1,124 bytes used plain,
     // ~3,080 with TLS (P-256). Telemetry reports what's left as mqttStack.
     cfg.task.stack_size = tls ? 5632 : 4608;
@@ -194,6 +210,8 @@ void reconnect() {
     }
 }
 
+int outboxSize() { return client ? esp_mqtt_client_get_outbox_size(client) : 0; }
+
 UBaseType_t stackLeft() { return mqttTask ? uxTaskGetStackHighWaterMark(mqttTask) : 0; }
 }  // namespace Mqtt
 
@@ -203,6 +221,15 @@ bool pub(const char* topic, uint8_t qos, bool retain, const char* payload, size_
     for (int i = 0; i < 10; i++) {
         if (!Mqtt::isConnected) return false;
         int64_t t0 = esp_timer_get_time();
+        if (qos == 0 && !retain && Diag::enqueueReports()) {
+            // DIAG v501h: non-blocking; the MQTT task sends it. Full outbox = link stalled: drop.
+            int erc = esp_mqtt_client_enqueue(Mqtt::client, topic, payload, length, 0, 0, true);
+            Diag::onPublish(topic, length, esp_timer_get_time() - t0, erc);
+            if (erc == -2) { Diag::onEnqueueFull(); return false; }
+            if (erc >= 0) return true;
+            delay(25);
+            continue;
+        }
         int rc = esp_mqtt_client_publish(Mqtt::client, topic, payload, length, qos, retain);
         Diag::onPublish(topic, length, esp_timer_get_time() - t0, rc);
         if (rc >= 0) return true;

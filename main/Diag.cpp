@@ -23,6 +23,9 @@ namespace {
 int knobWindow = BLE_SCAN_WINDOW, knobInterval = BLE_SCAN_INTERVAL;
 int knobCoex = -1, knobPs = -1, knobTimeout = 10000;
 bool knobVerbose = false;
+bool knobEnqueue = true;
+int knobRediscover = 120;
+volatile uint32_t enqFull = 0, rediscoverSkipped = 0, rediscoverSent = 0;
 
 portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
 const char* lastErrFmt = "";
@@ -149,6 +152,12 @@ void publishDiag() {
     d["coex"] = knobCoex;
     d["ps"] = knobPs;
     d["mqttTimeout"] = knobTimeout;
+    d["enqueue"] = knobEnqueue ? 1 : 0;
+    d["rediscover"] = knobRediscover;
+    d["enqFull"] = (unsigned)enqFull;
+    d["rediscSkipped"] = (unsigned)rediscoverSkipped;
+    d["rediscSent"] = (unsigned)rediscoverSent;
+    d["outbox"] = Mqtt::outboxSize();
     d["heap"] = esp_get_free_heap_size();
     d["minHeap"] = esp_get_minimum_free_heap_size();
     pub((roomsTopic + "/diag").c_str(), 0, false, d);
@@ -158,6 +167,10 @@ void publishDiag() {
 int scanWindow() { return knobWindow; }
 int scanInterval() { return knobInterval; }
 int mqttTimeoutMs() { return knobTimeout; }
+bool enqueueReports() { return knobEnqueue; }
+int rediscoverSec() { return knobRediscover; }
+void onEnqueueFull() { enqFull++; }
+void onRediscover(bool skipped) { if (skipped) rediscoverSkipped++; else rediscoverSent++; }
 bool verbose() { return knobVerbose; }
 
 void Setup() {
@@ -167,7 +180,9 @@ void Setup() {
     if (knobWindow < 4 || knobWindow > knobInterval) knobWindow = knobInterval;
     knobCoex = readKnob("diag_coex", -1);
     knobPs = readKnob("diag_wifi_ps", -1);
-    knobTimeout = readKnob("diag_mqtt_timeout", 10000);
+    knobTimeout = readKnob("diag_mqtt_timeout", 30000);
+    knobEnqueue = readKnob("diag_enqueue", 1) != 0;
+    knobRediscover = readKnob("diag_rediscover", 120);
     knobVerbose = readKnob("diag_verbose", 0) != 0;
     if (knobVerbose) {
         esp_log_level_set("mqtt_client", ESP_LOG_ERROR);
@@ -181,8 +196,8 @@ void Setup() {
     esp_event_handler_register(IP_EVENT, IP_EVENT_STA_LOST_IP, onWifiEvent, nullptr);
     applyCoex();
     applyPs();
-    Log.printf("DIAG build diag/mqtt-drops: window=%d interval=%d coex=%s ps=%d mqttTimeout=%d verbose=%d\n", knobWindow,
-               knobInterval, coexName(knobCoex), knobPs, knobTimeout, knobVerbose ? 1 : 0);
+    Log.printf("DIAG build v501h: window=%d interval=%d coex=%s ps=%d mqttTimeout=%d enqueue=%d rediscover=%d verbose=%d\n", knobWindow,
+               knobInterval, coexName(knobCoex), knobPs, knobTimeout, knobEnqueue ? 1 : 0, knobRediscover, knobVerbose ? 1 : 0);
 }
 
 void printMqttEvents();
@@ -228,6 +243,14 @@ bool Command(const std::string& command, const std::string& pay) {
         knobTimeout = v;
         persist("diag_mqtt_timeout", v);
         Log.printf("DIAG mqtt timeout %d saved; applies after restart\n", v);
+        return true;
+    } else if (command == "diag_enqueue") {
+        knobEnqueue = v != 0;
+        persist("diag_enqueue", v);
+        return true;
+    } else if (command == "diag_rediscover") {
+        knobRediscover = v;
+        persist("diag_rediscover", v);
         return true;
     } else if (command == "diag_verbose") {
         knobVerbose = v != 0;
