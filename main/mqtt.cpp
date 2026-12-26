@@ -255,7 +255,7 @@ bool pub(const char* topic, uint8_t qos, bool retain, const char* payload, size_
     for (int i = 0; i < 10; i++) {
         if (!Mqtt::isConnected) return false;
         int64_t t0 = esp_timer_get_time();
-        if (qos == 0 && !retain && Diag::asyncReports() && Mqtt::asyncQ) {
+        if (qos == 0 && !retain && Diag::asyncReports() && Mqtt::asyncQ && !strstr(topic, "/diag")) {  // DIAG v501j: our own /diag and /diag/drop bypass the queue so they're never dropped
             // DIAG v501i: copy and hand off; a full queue means the link is stalled: drop.
             Mqtt::AsyncMsg msg;
             msg.topic = strdup(topic);

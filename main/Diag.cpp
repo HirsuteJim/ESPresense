@@ -220,7 +220,7 @@ void Setup() {
     esp_event_handler_register(IP_EVENT, IP_EVENT_STA_LOST_IP, onWifiEvent, nullptr);
     applyCoex();
     applyPs();
-    Log.printf("DIAG build v501i: window=%d interval=%d coex=%s ps=%d mqttTimeout=%d async=%d enqueue=%d rediscover=%d roam=%d/%d\n", knobWindow,
+    Log.printf("DIAG build v501j: window=%d interval=%d coex=%s ps=%d mqttTimeout=%d async=%d enqueue=%d rediscover=%d roam=%d/%d\n", knobWindow,
                knobInterval, coexName(knobCoex), knobPs, knobTimeout, knobAsync ? 1 : 0, knobEnqueue ? 1 : 0, knobRediscover, knobRoam ? 1 : 0, knobRoamRssi);
 }
 
