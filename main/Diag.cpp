@@ -12,6 +12,7 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
+#include "esp_wnm.h"
 #include "freertos/FreeRTOS.h"
 #include "globals.h"
 #include "mqtt.h"
@@ -26,6 +27,11 @@ bool knobVerbose = false;
 bool knobEnqueue = true;
 int knobRediscover = 120;
 volatile uint32_t enqFull = 0, rediscoverSkipped = 0, rediscoverSent = 0;
+bool knobAsync = true, knobRoam = true;
+int knobRoamRssi = -75;
+volatile uint32_t asyncDrops = 0, asyncSent = 0, rssiLows = 0, btmQueries = 0;
+volatile bool armRssi = false, rssiLowFlag = false;
+int64_t lastBtmUs = 0;
 
 portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
 const char* lastErrFmt = "";
@@ -86,7 +92,11 @@ void onWifiEvent(void*, esp_event_base_t base, int32_t id, void* data) {
             wifiDisc++;
             lastWifiReason = d->reason;
             pushEv(1, d->reason, d->rssi);
+        } else if (id == WIFI_EVENT_STA_BSS_RSSI_LOW) {
+            rssiLows++;
+            rssiLowFlag = true;
         } else if (id == WIFI_EVENT_STA_CONNECTED) {
+            armRssi = true;
             pushEv(2, ((wifi_event_sta_connected_t*)data)->channel, 0);
         } else if (id == WIFI_EVENT_STA_BEACON_TIMEOUT) {
             beaconTimeouts++;
@@ -158,6 +168,14 @@ void publishDiag() {
     d["rediscSkipped"] = (unsigned)rediscoverSkipped;
     d["rediscSent"] = (unsigned)rediscoverSent;
     d["outbox"] = Mqtt::outboxSize();
+    d["async"] = knobAsync ? 1 : 0;
+    d["asyncSent"] = (unsigned)asyncSent;
+    d["asyncDrops"] = (unsigned)asyncDrops;
+    d["asyncQ"] = Mqtt::asyncDepth();
+    d["roam"] = knobRoam ? 1 : 0;
+    d["rssiLows"] = (unsigned)rssiLows;
+    d["btmQueries"] = (unsigned)btmQueries;
+    { wifi_ap_record_t ap; if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) { d["rssi"] = ap.rssi; d["chan"] = ap.primary; } }
     d["heap"] = esp_get_free_heap_size();
     d["minHeap"] = esp_get_minimum_free_heap_size();
     pub((roomsTopic + "/diag").c_str(), 0, false, d);
@@ -168,6 +186,9 @@ int scanWindow() { return knobWindow; }
 int scanInterval() { return knobInterval; }
 int mqttTimeoutMs() { return knobTimeout; }
 bool enqueueReports() { return knobEnqueue; }
+bool asyncReports() { return knobAsync; }
+void onAsyncDrop() { asyncDrops++; }
+void onAsyncSent() { asyncSent++; }
 int rediscoverSec() { return knobRediscover; }
 void onEnqueueFull() { enqFull++; }
 void onRediscover(bool skipped) { if (skipped) rediscoverSkipped++; else rediscoverSent++; }
@@ -180,7 +201,10 @@ void Setup() {
     if (knobWindow < 4 || knobWindow > knobInterval) knobWindow = knobInterval;
     knobCoex = readKnob("diag_coex", -1);
     knobPs = readKnob("diag_wifi_ps", -1);
-    knobTimeout = readKnob("diag_mqtt_timeout", 30000);
+    knobTimeout = readKnob("diag_mqtt_timeout", 60000);
+    knobAsync = readKnob("diag_async", 1) != 0;
+    knobRoam = readKnob("diag_roam", 1) != 0;
+    knobRoamRssi = readKnob("diag_roam_rssi", -75);
     knobEnqueue = readKnob("diag_enqueue", 1) != 0;
     knobRediscover = readKnob("diag_rediscover", 120);
     knobVerbose = readKnob("diag_verbose", 0) != 0;
@@ -196,13 +220,33 @@ void Setup() {
     esp_event_handler_register(IP_EVENT, IP_EVENT_STA_LOST_IP, onWifiEvent, nullptr);
     applyCoex();
     applyPs();
-    Log.printf("DIAG build v501h: window=%d interval=%d coex=%s ps=%d mqttTimeout=%d enqueue=%d rediscover=%d verbose=%d\n", knobWindow,
-               knobInterval, coexName(knobCoex), knobPs, knobTimeout, knobEnqueue ? 1 : 0, knobRediscover, knobVerbose ? 1 : 0);
+    Log.printf("DIAG build v501i: window=%d interval=%d coex=%s ps=%d mqttTimeout=%d async=%d enqueue=%d rediscover=%d roam=%d/%d\n", knobWindow,
+               knobInterval, coexName(knobCoex), knobPs, knobTimeout, knobAsync ? 1 : 0, knobEnqueue ? 1 : 0, knobRediscover, knobRoam ? 1 : 0, knobRoamRssi);
 }
 
 void printMqttEvents();
+void roamLoop() {
+    if (!knobRoam) return;
+    if (armRssi) {
+        armRssi = false;
+        esp_wifi_set_rssi_threshold(knobRoamRssi);
+    }
+    if (rssiLowFlag) {
+        rssiLowFlag = false;
+        int64_t now = esp_timer_get_time();
+        if (now - lastBtmUs > 300LL * 1000000 && esp_wnm_is_btm_supported_connection()) {
+            lastBtmUs = now;
+            int rc = esp_wnm_send_bss_transition_mgmt_query(REASON_RSSI, NULL, 0);
+            btmQueries++;
+            Log.printf("DIAG roam: RSSI below %d, BTM query rc=%d\n", knobRoamRssi, rc);
+        }
+        armRssi = true;  // the low-RSSI event fires once per threshold; re-arm
+    }
+}
+
 void Loop() {
     printEvents();
+    roamLoop();
     printMqttEvents();
     auto now = nowUs();
     if (now - lastLineUs >= 10LL * 1000000) {
@@ -243,6 +287,20 @@ bool Command(const std::string& command, const std::string& pay) {
         knobTimeout = v;
         persist("diag_mqtt_timeout", v);
         Log.printf("DIAG mqtt timeout %d saved; applies after restart\n", v);
+        return true;
+    } else if (command == "diag_async") {
+        knobAsync = v != 0;
+        persist("diag_async", v);
+        return true;
+    } else if (command == "diag_roam") {
+        knobRoam = v != 0;
+        persist("diag_roam", v);
+        Log.printf("DIAG roam %d saved; rm/btm apply after restart\n", v);
+        return true;
+    } else if (command == "diag_roam_rssi") {
+        knobRoamRssi = v;
+        persist("diag_roam_rssi", v);
+        armRssi = true;
         return true;
     } else if (command == "diag_enqueue") {
         knobEnqueue = v != 0;

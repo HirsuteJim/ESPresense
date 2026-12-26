@@ -11,6 +11,9 @@
 //   diag_mqtt_timeout   esp-mqtt network.timeout_ms (needs restart; default 10000 like v5.0.1)
 //   diag_verbose        1 = per-publish timing lines and esp-mqtt debug logging
 //   diag_enqueue        1 = QoS0 non-retained publishes via the esp-mqtt outbox (non-blocking); 0 = blocking publish (default 1)
+//   diag_async          1 = QoS0 non-retained publishes go to a publisher task via a bounded queue (default 1; wins over diag_enqueue)
+//   diag_roam           1 = 802.11k/v on the STA connection + BTM query on low RSSI (needs restart; default 1)
+//   diag_roam_rssi      dBm threshold for the BTM query (default -75)
 //   diag_rediscover     seconds: re-send discovery after a reconnect only if the outage was longer (0 = always, like v5.0.1; default 120)
 #include <cstddef>
 #include <cstdint>
@@ -25,6 +28,9 @@ int scanWindow();
 int scanInterval();
 int mqttTimeoutMs();
 bool enqueueReports();
+bool asyncReports();
+void onAsyncDrop();
+void onAsyncSent();
 int rediscoverSec();
 void onEnqueueFull();
 void onRediscover(bool skipped);

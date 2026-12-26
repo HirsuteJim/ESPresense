@@ -1,5 +1,7 @@
 #include "mqtt.h"
 
+#include <cstdlib>
+#include <cstring>
 #include <memory>
 #include <set>
 
@@ -13,6 +15,10 @@
 #include "esp_crt_bundle.h"
 #include "mbedtls/x509.h"
 #include "globals.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
+#include "freertos/task.h"
 #include "mqtt_client.h"
 #include "string_utils.h"
 
@@ -198,6 +204,7 @@ void Setup(const std::string& uri, const std::string& user, const std::string& p
     }
     esp_mqtt_client_register_event(client, (esp_mqtt_event_id_t)ESP_EVENT_ANY_ID, onEvent, nullptr);
     esp_mqtt_client_start(client);
+    startPublisher();
 }
 
 bool connected() { return isConnected; }
@@ -212,6 +219,33 @@ void reconnect() {
 
 int outboxSize() { return client ? esp_mqtt_client_get_outbox_size(client) : 0; }
 
+// DIAG v501i: QoS0 reports go through this queue to their own task. A stalled socket then
+// blocks only that task (esp-mqtt writes under its API lock), never loop()/BLE.
+struct AsyncMsg { char* topic; char* payload; size_t len; };
+QueueHandle_t asyncQ = nullptr;
+static void publisherTask(void*) {
+    AsyncMsg msg;
+    for (;;) {
+        if (xQueueReceive(asyncQ, &msg, portMAX_DELAY) != pdTRUE) continue;
+        if (isConnected && client) {
+            int64_t t0 = esp_timer_get_time();
+            int rc = esp_mqtt_client_publish(client, msg.topic, msg.payload, msg.len, 0, 0);
+            Diag::onPublish(msg.topic, msg.len, esp_timer_get_time() - t0, rc);
+            if (rc >= 0) Diag::onAsyncSent(); else Diag::onAsyncDrop();
+        } else {
+            Diag::onAsyncDrop();
+        }
+        free(msg.topic);
+        free(msg.payload);
+    }
+}
+void startPublisher() {
+    if (asyncQ) return;
+    asyncQ = xQueueCreate(24, sizeof(AsyncMsg));
+    xTaskCreate(publisherTask, "mqttPub", 3584, nullptr, 4, nullptr);
+}
+int asyncDepth() { return asyncQ ? (int)uxQueueMessagesWaiting(asyncQ) : 0; }
+
 UBaseType_t stackLeft() { return mqttTask ? uxTaskGetStackHighWaterMark(mqttTask) : 0; }
 }  // namespace Mqtt
 
@@ -221,6 +255,18 @@ bool pub(const char* topic, uint8_t qos, bool retain, const char* payload, size_
     for (int i = 0; i < 10; i++) {
         if (!Mqtt::isConnected) return false;
         int64_t t0 = esp_timer_get_time();
+        if (qos == 0 && !retain && Diag::asyncReports() && Mqtt::asyncQ) {
+            // DIAG v501i: copy and hand off; a full queue means the link is stalled: drop.
+            Mqtt::AsyncMsg msg;
+            msg.topic = strdup(topic);
+            msg.payload = (char*)malloc(length + 1);
+            if (!msg.topic || !msg.payload) { free(msg.topic); free(msg.payload); Diag::onAsyncDrop(); return false; }
+            memcpy(msg.payload, payload, length);
+            msg.payload[length] = 0;
+            msg.len = length;
+            if (xQueueSend(Mqtt::asyncQ, &msg, 0) != pdTRUE) { free(msg.topic); free(msg.payload); Diag::onAsyncDrop(); return false; }
+            return true;
+        }
         if (qos == 0 && !retain && Diag::enqueueReports()) {
             // DIAG v501h: non-blocking; the MQTT task sends it. Full outbox = link stalled: drop.
             int erc = esp_mqtt_client_enqueue(Mqtt::client, topic, payload, length, 0, 0, true);

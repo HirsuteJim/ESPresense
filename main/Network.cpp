@@ -386,6 +386,13 @@ bool connect(int ethernetType, int ethernetWaitSeconds, int wifiWaitSeconds, con
     strncpy((char*)sta.sta.password, pw.c_str(), sizeof(sta.sta.password) - 1);
     sta.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
     sta.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
+    {
+        // DIAG v501i: 802.11k/v so the AP can steer us (BTM) and we can ask it to (Diag roamLoop).
+        auto r = Settings::slurp("/diag_roam");
+        bool roam = r.empty() ? true : atoi(r.c_str()) != 0;
+        sta.sta.rm_enabled = roam;
+        sta.sta.btm_enabled = roam;
+    }
     if (wifiStarted) esp_wifi_disconnect();
     esp_wifi_set_mode(WIFI_MODE_STA);
     esp_wifi_set_config(WIFI_IF_STA, &sta);
