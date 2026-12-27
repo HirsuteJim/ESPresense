@@ -31,6 +31,8 @@ bool knobAsync = true, knobRoam = true;
 int knobRoamRssi = -75;
 volatile uint32_t asyncDrops = 0, asyncSent = 0, rssiLows = 0, btmQueries = 0;
 volatile bool armRssi = false, rssiLowFlag = false;
+int64_t lastRssiPollUs = 0;
+volatile uint32_t rssiPollLows = 0;
 int64_t lastBtmUs = 0;
 
 portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
@@ -175,6 +177,8 @@ void publishDiag() {
     d["roam"] = knobRoam ? 1 : 0;
     d["rssiLows"] = (unsigned)rssiLows;
     d["btmQueries"] = (unsigned)btmQueries;
+    d["rssiPollLows"] = (unsigned)rssiPollLows;
+    d["btmSupported"] = esp_wnm_is_btm_supported_connection() ? 1 : 0;
     { wifi_ap_record_t ap; if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) { d["rssi"] = ap.rssi; d["chan"] = ap.primary; } }
     d["heap"] = esp_get_free_heap_size();
     d["minHeap"] = esp_get_minimum_free_heap_size();
@@ -220,13 +224,23 @@ void Setup() {
     esp_event_handler_register(IP_EVENT, IP_EVENT_STA_LOST_IP, onWifiEvent, nullptr);
     applyCoex();
     applyPs();
-    Log.printf("DIAG build v501j: window=%d interval=%d coex=%s ps=%d mqttTimeout=%d async=%d enqueue=%d rediscover=%d roam=%d/%d\n", knobWindow,
+    armRssi = true;  // DIAG v501k: Wi-Fi connected before this handler existed, so arm now
+    Log.printf("DIAG build v501k: window=%d interval=%d coex=%s ps=%d mqttTimeout=%d async=%d enqueue=%d rediscover=%d roam=%d/%d\n", knobWindow,
                knobInterval, coexName(knobCoex), knobPs, knobTimeout, knobAsync ? 1 : 0, knobEnqueue ? 1 : 0, knobRediscover, knobRoam ? 1 : 0, knobRoamRssi);
 }
 
 void printMqttEvents();
 void roamLoop() {
     if (!knobRoam) return;
+    {
+        // DIAG v501k: poll too; the RSSI-low event fires only on a downward crossing after arming.
+        int64_t now = esp_timer_get_time();
+        if (now - lastRssiPollUs > 30LL * 1000000) {
+            lastRssiPollUs = now;
+            wifi_ap_record_t ap;
+            if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK && ap.rssi < knobRoamRssi) { rssiPollLows++; rssiLowFlag = true; }
+        }
+    }
     if (armRssi) {
         armRssi = false;
         esp_wifi_set_rssi_threshold(knobRoamRssi);
